@@ -10,7 +10,6 @@ import argparse
 import importlib.util
 import os
 from pathlib import Path
-import stat
 import subprocess
 import sys
 
@@ -22,7 +21,7 @@ IDENTITY_NAME = "Demo Maintainer"
 IDENTITY_EMAIL = "maintainer@example.invalid"
 
 
-def public_git(root: Path, *args: str) -> bytes:
+def snapshot_git_env() -> dict[str, str]:
     env = os.environ.copy()
     # Keep inherited Git routing and identity settings out of this new repository.
     for name in tuple(env):
@@ -32,10 +31,14 @@ def public_git(root: Path, *args: str) -> bytes:
         "GIT_AUTHOR_NAME": IDENTITY_NAME, "GIT_AUTHOR_EMAIL": IDENTITY_EMAIL,
         "GIT_COMMITTER_NAME": IDENTITY_NAME, "GIT_COMMITTER_EMAIL": IDENTITY_EMAIL,
     })
+    return env
+
+
+def public_git(root: Path, *args: str) -> bytes:
     result = subprocess.run(
         ["git", "-c", "core.fsmonitor=false", "-c", "commit.gpgsign=false",
          "-c", "core.hooksPath=.git/no-hooks", *args],
-        cwd=root, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        cwd=root, env=snapshot_git_env(), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     if result.returncode:
         raise RuntimeError("Public snapshot Git operation failed; inspect locally.")
@@ -48,19 +51,20 @@ def prepare(root: Path, output: Path, known: tuple[bytes, ...] = ()) -> int:
         raise ValueError("The output must be a new directory inside work/.")
     if output.exists():
         raise ValueError("Output already exists; choose a new directory. Nothing was overwritten.")
-    failures, _ = scanner.check_source(root, known)
+    git_env = snapshot_git_env()
+    failures, _ = scanner.check_source(root, known, git_env=git_env)
     if failures:
         raise ValueError("Source publication scan failed. Run check-secrets.py for locations.")
 
     # Freeze and recheck the bytes to copy; no source changes after this point
     # can smuggle different content into the snapshot.
     files = []
-    for name in scanner.versionable_paths(root):
-        path = root / name
-        if not path.exists() and not path.is_symlink():
-            continue
-        if scanner.private_path(name) or not stat.S_ISREG(path.lstat().st_mode) or path.is_symlink():
+    for name in scanner.versionable_paths(root, git_env):
+        if scanner.private_path(name) or scanner.findings(name.encode("utf-8"), known):
             raise ValueError("Unsupported or private source file; no snapshot created.")
+        path = scanner.regular_source_path(root, name)
+        if path is None:
+            continue
         data = path.read_bytes()
         if scanner.findings(data, known):
             raise ValueError("Source changed during preparation; rerun the source scan.")
@@ -78,11 +82,11 @@ def prepare(root: Path, output: Path, known: tuple[bytes, ...] = ()) -> int:
     for hook in ("pre-commit", "pre-push"):
         if (output / ".githooks" / hook).is_file():
             public_git(output, "update-index", "--chmod=+x", ".githooks/" + hook)
-    staged, _ = scanner.check_source(output, known, staged=True)
+    staged, _ = scanner.check_source(output, known, staged=True, git_env=git_env)
     if staged:
         raise ValueError("Public snapshot index scan failed; do not publish the output.")
     public_git(output, "commit", "--quiet", "-m", "Prepare independent DEMO source for public release")
-    historical, _ = scanner.check_history(output, known)
+    historical, _ = scanner.check_history(output, known, git_env=git_env)
     if historical or public_git(output, "rev-list", "--count", "--all").strip() != b"1":
         raise ValueError("Public snapshot history scan failed; do not publish the output.")
     if public_git(output, "remote").strip() or public_git(output, "status", "--porcelain").strip():

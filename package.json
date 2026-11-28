@@ -3,6 +3,9 @@
   "version": "0.5.0",
   "private": true,
   "description": "Browser acceptance checks only; no frontend build toolchain.",
+  "engines": {
+    "node": "^22.19.0 || >=24"
+  },
   "scripts": {
     "test:e2e": "node tests/browser.mjs",
     "screenshots": "node tests/browser.mjs --screenshots-only",

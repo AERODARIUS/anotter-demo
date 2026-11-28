@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import time
+from typing import BinaryIO
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -45,15 +46,21 @@ def read_env(path: Path) -> dict[str, str]:
     return result
 
 
-def init_env(path: Path = ENV_FILE) -> None:
-    if path.exists():
-        print("Existing .env preserved.")
-        return
+def require_private_path(path: Path) -> None:
     for variable in ("OneDrive", "OneDriveConsumer", "OneDriveCommercial"):
         sync_root = os.environ.get(variable)
         if sync_root and path.resolve().is_relative_to(Path(sync_root).resolve()):
-            raise ValueError("Choose a private ANOTTER_ENV_FILE outside OneDrive before creating credentials.")
+            raise ValueError("Choose a private ANOTTER_ENV_FILE outside OneDrive for secrets and backups.")
+
+
+def init_env(path: Path = ENV_FILE, *, settings: dict[str, str] | None = None) -> None:
+    if path.exists():
+        print("Existing .env preserved.")
+        return
+    require_private_path(path)
     content = (ROOT / ".env.example").read_text(encoding="utf-8")
+    for key, value in (settings or {}).items():
+        content = re.sub(rf"^{re.escape(key)}=.*$", lambda _: f"{key}={value}", content, flags=re.M)
     for key in SECRET_NAMES:
         content = content.replace(f"{key}=\n", f"{key}={secrets.token_urlsafe(36)}\n")
     # O_EXCL prevents accidental replacement; mode protects secrets on Unix.
@@ -75,13 +82,20 @@ def validate_env(env: dict[str, str]) -> None:
         raise ValueError("COMPOSE_PROJECT_NAME must be a lowercase Compose project name")
     if env.get("APP_ENV") not in ("local", "development", "staging", "production"):
         raise ValueError("APP_ENV must be a valid WordPress environment type")
-    port = int(env.get("HTTP_PORT", "8080"))
+    configured_port = env.get("HTTP_PORT", "8080")
+    if not re.fullmatch(r"[0-9]{4,5}", configured_port):
+        raise ValueError("HTTP_PORT must be between 1024 and 65535")
+    port = int(configured_port)
     if not 1024 <= port <= 65535:
         raise ValueError("HTTP_PORT must be between 1024 and 65535")
-    url = urllib.parse.urlsplit(env.get("SITE_URL", ""))
+    try:
+        url = urllib.parse.urlsplit(env.get("SITE_URL", ""))
+        url_port = url.port
+    except ValueError:
+        raise ValueError("SITE_URL must contain a valid hostname and port") from None
     if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment or url.path not in ("", "/"):
         raise ValueError("SITE_URL must be a root http(s) URL without credentials, query or fragment")
-    if url.hostname in ("localhost", "127.0.0.1") and (url.port or (443 if url.scheme == "https" else 80)) != port:
+    if url.hostname in ("localhost", "127.0.0.1") and (url_port or (443 if url.scheme == "https" else 80)) != port:
         raise ValueError("Local SITE_URL port must match HTTP_PORT")
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", env.get("WP_ADMIN_USER", "")):
         raise ValueError("WP_ADMIN_USER must be a nonempty simple login name")
@@ -93,11 +107,13 @@ def validate_env(env: dict[str, str]) -> None:
         raise ValueError("DEMO_FLAT_RATE_COST must be a nonnegative decimal with at most two decimals")
 
 
-def execute(args: list[str], *, capture: bool = False, check: bool = True, timeout: int = 600) -> subprocess.CompletedProcess:
+def execute(args: list[str], *, capture: bool = False, check: bool = True, timeout: int = 600,
+            env: dict[str, str] | None = None, stream_to: BinaryIO | None = None) -> subprocess.CompletedProcess:
     # No shell: values are always literal arguments. Never echo credential-bearing config.
-    result = subprocess.run(args, cwd=ROOT, text=True, encoding="utf-8", errors="replace",
-                            stdout=subprocess.PIPE if capture else None,
-                            stderr=subprocess.PIPE if capture else None, timeout=timeout)
+    result = subprocess.run(args, cwd=ROOT, env=env, text=True, encoding="utf-8", errors="replace",
+                            stdout=subprocess.PIPE if capture else stream_to,
+                            stderr=subprocess.PIPE if capture or stream_to is not None else None,
+                            timeout=timeout)
     if check and result.returncode:
         if capture and result.stderr:
             print(result.stderr, file=sys.stderr)
@@ -105,16 +121,27 @@ def execute(args: list[str], *, capture: bool = False, check: bool = True, timeo
     return result
 
 
-def compose(*args: str, capture: bool = False, timeout: int = 600) -> subprocess.CompletedProcess:
+def compose(*args: str, capture: bool = False, timeout: int = 600,
+            stream_to: BinaryIO | None = None) -> subprocess.CompletedProcess:
+    # Compose prioritizes the process environment over --env-file, even when
+    # that file omits an optional key such as PUBLIC_SITE_URL.
+    keys = read_env(ROOT / ".env.example").keys()
+    child_env = {key: value for key, value in os.environ.items() if key not in keys}
     return execute(["docker", "compose", "--project-directory", str(ROOT), "--env-file", str(ENV_FILE),
-                    "-f", str(ROOT / "compose.yaml"), *args], capture=capture, timeout=timeout)
+                    "-f", str(ROOT / "compose.yaml"), *args], capture=capture, timeout=timeout,
+                   env=child_env, stream_to=stream_to)
 
 
-def require_docker() -> None:
+def require_docker(*, publishes_port: bool = False) -> None:
     execute(["docker", "compose", "version"], capture=True, timeout=30)
-    result = execute(["docker", "info"], capture=True, check=False, timeout=30)
-    if result.returncode or "OSType: linux" not in result.stdout:
+    result = execute(["docker", "info", "--format", "{{.OSType}} {{.ServerVersion}}"],
+                     capture=True, check=False, timeout=30)
+    platform, _, version = result.stdout.strip().partition(" ")
+    if result.returncode or platform != "linux":
         raise RuntimeError("Docker's Linux engine is unavailable. Start Docker Desktop with WSL2/Linux containers, then retry.")
+    if publishes_port and (not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:\+[a-zA-Z0-9.-]+)?", version)
+                           or int(version.split(".", 1)[0]) < 28):
+        raise RuntimeError("Starting the demo requires Docker Engine 28.0.0 or newer for loopback port isolation.")
 
 
 def wait_ready(timeout: int = 300) -> None:
@@ -226,14 +253,15 @@ def public_url(url: str) -> None:
     url = validate_public_url(url)
     content = ENV_FILE.read_text(encoding="utf-8")
     line = "PUBLIC_SITE_URL=" + url
-    if re.search(r"^PUBLIC_SITE_URL=.*$", content, re.M):
-        content = re.sub(r"^PUBLIC_SITE_URL=.*$", lambda _: line, content, flags=re.M)
+    updated, found = re.subn(r"^(\ufeff?)[^\S\r\n]*PUBLIC_SITE_URL[^\S\r\n]*=.*$",
+                             lambda match: match[1] + line, content, flags=re.M)
+    if found:
+        content = updated
     else:
         content += "\n" + line + "\n"
     # Write in place to preserve the existing file ACL/mode; never print its content.
     with ENV_FILE.open("w", encoding="utf-8", newline="\n") as stream:
         stream.write(content)
-    os.environ.pop("PUBLIC_SITE_URL", None)
     compose("up", "-d", "--no-deps", "wordpress")
     wait_ready()
     print("Public origin: " + (url or "disabled; local development restored"))
@@ -292,6 +320,13 @@ def require_local_demo(env: dict[str, str]) -> None:
             or urllib.parse.urlsplit(env["SITE_URL"]).hostname not in ("localhost", "127.0.0.1")
             or env.get("PUBLIC_SITE_URL")):
         raise ValueError("Demo mutation requires local/development, loopback SITE_URL and no public origin")
+
+
+def require_public_readiness() -> None:
+    wp("--skip-plugins", "--skip-themes", "eval-file", "/opt/anotter/scripts/php/public-readiness.php")
+    compose("exec", "-T", "wordpress", "php", "-r",
+            "if (version_compare(PHP_VERSION, '8.3.37', '<')) {fwrite(STDERR, 'Refresh the WordPress image before enabling public HTTPS.'); exit(1);}",
+            capture=True)
 
 
 def doctor(env: dict[str, str]) -> int:
@@ -373,13 +408,14 @@ def main() -> int:
                 raise ValueError("Applying requires --confirm-project with the exact COMPOSE_PROJECT_NAME")
             if args.command == "demo-tag" and (not args.order or args.order < 1):
                 raise ValueError("demo-tag requires --order with a positive native ID")
-        # Prevent ambient shell variables silently overriding the reviewed .env.
-        for key in env:
-            os.environ.pop(key, None)
         compose("config", "--quiet")
         if args.command == "doctor":
             return doctor(env)
-        require_docker()
+        starts_services = args.command in ("setup", "start", "verify", "tunnel", "public-url")
+        require_docker(publishes_port=starts_services)
+        if (args.command == "tunnel" or (args.command == "public-url" and validate_public_url(args.public_url))
+                or (args.command in ("setup", "start", "verify") and env.get("PUBLIC_SITE_URL"))):
+            require_public_readiness()
         if args.command == "setup":
             setup()
             smoke(env)

@@ -1,5 +1,7 @@
 # M01–M06 architecture
 
+The November maintenance pins supersede the historical M05 runtime baseline. The host helper filters ambient overrides of Compose's project settings. Apache uses the connection peer for contact throttling and access logs. The tunnel helper checks installed core, commerce schema and Apache PHP versions before enabling public HTTPS. [Maintenance report](maintenance/2026-11-28.md)
+
 ## Public source boundary
 
 The project root is the public repository. `.gitignore` excludes private environments, keys, archives, runtime data, dependencies and browser evidence; forced additions of those paths are also rejected by `scripts/check-secrets.py`. This host-only standard-library tool checks current files, staged bytes and reachable history/identities without echoing values. Local pre-commit and pre-push guards are enabled for the root checkout. The prior Git metadata is backed up privately outside the project and OneDrive before native Git operations give `main` a new anonymous root commit. The `.git` directory stays in place; private recovery refs/reflogs/objects are not published by a normal `main` push. Publication checks cover all local branches, tags and HEAD; `--all-refs` is a separate audit of local recovery/editor refs. Working files, services, volumes and credentials remain in place. `scripts/prepare-public.py` remains an optional checked export helper. See [publishing.md](publishing.md).

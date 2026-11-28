@@ -76,6 +76,10 @@ try {
 	$before = get_option( 'anotter_demo_mail_capture', array() );
 	wp_mail( 'never-send@example.com', 'Not captured', 'Synthetic privacy test' );
 	$assert( $before === get_option( 'anotter_demo_mail_capture', array() ), 'Unreserved recipient body never captured' );
+	foreach ( array( "Content-Type: text/html\r\nCc: never-send@example.com", array( 'bCc: never-send@example.com' ) ) as $headers ) {
+		$assert( wp_mail( 'security@example.invalid', 'Not captured', 'Synthetic privacy test', $headers ), 'Mail with copy recipients remains suppressed' );
+		$assert( $before === get_option( 'anotter_demo_mail_capture', array() ), 'Mail with copy recipients is outside preview policy' );
+	}
 	for ( $i = 0; $i < 12; ++$i ) {
 		wp_mail( 'security@example.invalid', 'Synthetic preview', str_repeat( 'a', 100010 ) );
 	}

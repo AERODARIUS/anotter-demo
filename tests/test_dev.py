@@ -1,8 +1,11 @@
 """Host-side tests for credential safety and configuration validation; no Docker needed."""
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 SPEC = importlib.util.spec_from_file_location("dev", Path(__file__).resolve().parents[1] / "scripts/dev.py")
 dev = importlib.util.module_from_spec(SPEC)
@@ -44,6 +47,14 @@ class EnvironmentTests(unittest.TestCase):
             env["SITE_URL"] = "http://localhost:8090"
             dev.validate_env(env)
 
+    def test_invalid_port_diagnostics_withhold_config_values(self):
+        with tempfile.TemporaryDirectory() as directory:
+            _, env = self.generated(directory)
+            for key, value in (("HTTP_PORT", "synthetic-bytes"), ("SITE_URL", "http://localhost:synthetic-bytes")):
+                with self.subTest(key=key), self.assertRaises(ValueError) as failure:
+                    dev.validate_env(env | {key: value})
+                self.assertNotIn("synthetic-bytes", str(failure.exception))
+
     def test_invalid_shipping_cost_and_gateway_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             _, env = self.generated(directory)
@@ -62,6 +73,37 @@ class EnvironmentTests(unittest.TestCase):
                 path.write_text(content)
                 with self.assertRaises(ValueError):
                     dev.read_env(path)
+
+    def test_demo_port_publishing_checks_docker_server_version(self):
+        for version, safe in (("27.5.1", False), ("28.0.0-rc.1", False), ("28.0.0", True), ("29.0.0+vendor", True)):
+            with self.subTest(version=version), patch.object(
+                dev, "execute", return_value=subprocess.CompletedProcess([], 0, f"linux {version}\n")
+            ):
+                dev.require_docker()
+                if safe:
+                    dev.require_docker(publishes_port=True)
+                else:
+                    with self.assertRaisesRegex(RuntimeError, "loopback port isolation"):
+                        dev.require_docker(publishes_port=True)
+
+    def test_isolated_settings_are_in_the_initial_env(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "qa.env"
+            dev.init_env(path, settings={"COMPOSE_PROJECT_NAME": "qa", "HTTP_PORT": "8095",
+                                         "SITE_URL": "http://localhost:8095"})
+            env = dev.read_env(path)
+            dev.validate_env(env)
+            self.assertEqual(env["COMPOSE_PROJECT_NAME"], "qa")
+            self.assertEqual(env["HTTP_PORT"], "8095")
+
+    def test_compose_filters_ambient_defaults_without_mutating_parent(self):
+        with patch.object(dev.os, "environ", {"PUBLIC_SITE_URL": "https://demo.trycloudflare.com",
+                                              "HTTP_PORT": "8095", "DOCKER_CONTEXT": "desktop-linux"}), patch.object(
+            dev, "execute"
+        ) as execute:
+            dev.compose("config", "--quiet")
+            self.assertEqual(execute.call_args.kwargs["env"], {"DOCKER_CONTEXT": "desktop-linux"})
+            self.assertEqual(os.environ["HTTP_PORT"], "8095")
 
 
 if __name__ == "__main__":

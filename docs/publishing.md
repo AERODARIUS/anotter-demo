@@ -35,7 +35,7 @@ Authenticate through the Git credential manager; never embed tokens in a remote 
 
 ## Ongoing checks
 
-Pre-commit checks the complete index, including forcibly added ignored paths. Pre-push additionally checks every local branch, tag and HEAD, including their reachable history and identities. Hooks need Python on PATH. In each fresh clone, enable them with:
+Pre-commit checks the complete index, including forcibly added ignored paths. Pre-push also checks every local branch, tag and HEAD, plus the exact outgoing objects and reference names reported by Git. Object replacement is disabled during scanning. Hooks need Python on PATH. In each fresh clone, enable them using this command.
 
 ```powershell
 git config --local core.hooksPath .githooks

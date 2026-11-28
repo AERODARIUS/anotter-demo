@@ -2,6 +2,8 @@
 
 Independent commercial prototype, **not the official AnOtter Game website**. All products/orders are fictional. M05 adds QA/security/accessibility/performance evidence, isolated testing, selective demo reset, diagnostics and recording preparation. M04's genuine payment acceptance remains incomplete and belongs to M06; recording belongs to M07. Neither is executed by M05. See [current results](docs/testing-m05.md) for milestone status and tested limits.
 
+November maintenance updates the fresh-install defaults to WordPress **7.1.5**, WooCommerce **11.3.1** and MySQL **8.4.13.1**. Existing volumes require the explicit upgrade procedure. Keep the demo local until upgrades and real-service checks pass. [Maintenance report and upgrade checklist](docs/maintenance/2026-11-28.md)
+
 ## Public repository preparation
 
 Public source: [AERODARIUS/anotter-demo](https://github.com/AERODARIUS/anotter-demo). The project root is linked to this repository as `origin`; the reviewed `main` has been published.
@@ -30,13 +32,13 @@ For the isolated QA suites and private LocalAppData settings, follow the [QA wor
 
 All helpers honor absolute `ANOTTER_ENV_FILE`. Run suites sequentially per project. M05 screenshots/JSON stay ignored in `work/m05`; credentials/backups/vendor plugins are never exported. `npm run audit:performance` measures real pages without creating an order. PHP line/branch percentages are unavailable without Xdebug/PCOV; practical branch/permission/boundary evidence is documented honestly.
 
-Reviews: [security](docs/security-review.md), [accessibility](docs/accessibility-review.md), [performance](docs/performance-review.md). Preparation: [4:30 storyboard](docs/video-storyboard.md), [M06 acceptance checklist](docs/m06-acceptance-plan.md). M05 deliberately patches WP 7.1.3 → **7.1.4** after the new security advisory, private backup and QA staging. Existing core volumes require explicit update and matching private image pin; setup does not silently upgrade them. WC/MP pins stay unchanged.
+Reviews: [security](docs/security-review.md), [accessibility](docs/accessibility-review.md), [performance](docs/performance-review.md). Preparation: [4:30 storyboard](docs/video-storyboard.md), [M06 acceptance checklist](docs/m06-acceptance-plan.md). The M05 evidence was collected against its reviewed WordPress 7.1.4, WooCommerce 11.2.1 and Mercado Pago 8.9.7 baseline.
 
 ## M04 — Mercado Pago test accounts only
 
 M06 has verified the live stack, temporary HTTPS and the linked Uruguay test seller. Checkout Pro is available on the public demo. Genuine test payment acceptance remains pending. See the [M06 acceptance report](docs/payment-acceptance-report.md).
 
-`setup` installs and checksum-verifies official `woocommerce-mercadopago` **8.9.7** in the Docker volume, initially disabled. No downloaded vendor source is committed. WordPress is now 7.1.4 after the reviewed M05 patch; WooCommerce 11.2.1, Checkout Blocks and HPOS remain. The plugin declares Blocks/HPOS support, but its header only declares WooCommerce tested through 11.0.1; credential-dependent compatibility remains an M06 acceptance check.
+`setup` installs and checksum-verifies official `woocommerce-mercadopago` **8.9.7** in the Docker volume, initially disabled. No downloaded vendor source is committed. The plugin declares Blocks/HPOS support and WooCommerce testing through 11.0.1. The 11.3.1 pairing requires new regression checks and genuine provider acceptance.
 
 ```powershell
 python scripts/dev.py setup
@@ -58,8 +60,8 @@ The tunnel helper runs `cloudflared tunnel --url http://localhost:8080`, accepts
 
 ## Prerequisites
 
-- Docker Desktop using **Linux containers** on Windows (WSL2 preferred; Hyper-V also supported), or Docker Engine on Linux/macOS. Docker Compose v2.10+ is required; a current maintained Docker Desktop/Compose release is recommended. Hyper-V requires sharing this repository folder in Docker Desktop → Resources → File Sharing.
-- Python 3.10+ and Git. No host PHP, MySQL, Composer or paid service is needed. Node.js 20+ is optional for the Playwright browser acceptance tests; it is not needed to run or edit the theme.
+- Docker Desktop using **Linux containers** on Windows (WSL2 preferred; Hyper-V also supported), or Docker Engine on Linux/macOS. Starting the demo requires Docker Engine **28.0.0+** for localhost port isolation and Docker Compose v2.10+. Hyper-V requires sharing this repository folder in Docker Desktop → Resources → File Sharing.
+- Python 3.10+ and Git. No host PHP, MySQL, Composer or paid service is needed. Browser acceptance tools require Node.js 22.19+ on the 22.x line or Node.js 24+. Use a supported LTS release.
 - Internet access for official Docker images, WordPress translations and WooCommerce downloads. Allow approximately 4 GB of Docker memory and several GB of disk space.
 - On Windows, put the clone in a normal writable folder and allow Docker Desktop access to that folder. WSL2 filesystem clones offer better performance, but PowerShell paths also work.
 

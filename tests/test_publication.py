@@ -6,7 +6,6 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
 
 
 def load(name, filename):
@@ -127,8 +126,18 @@ class PublicationTests(unittest.TestCase):
             (root / "new.txt").write_text("untracked source", encoding="utf-8")
             (root / ".env").write_text("private fixture", encoding="utf-8")
             output = root / "work/public"
-            with patch.dict(os.environ, {"GIT_AUTHOR_EMAIL": "person" + "@" + "mail.example"}):
+            overrides = {"GIT_AUTHOR_EMAIL": "person" + "@" + "mail.example",
+                         "GIT_INDEX_FILE": str(root / "unrelated-index")}
+            previous = {key: os.environ.get(key) for key in overrides}
+            try:
+                os.environ.update(overrides)
                 self.assertEqual(export.prepare(root, output), 3)
+            finally:
+                for key, value in previous.items():
+                    if value is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = value
             self.assertEqual((output / "sample.txt").read_text(), "new working content")
             self.assertTrue((output / "new.txt").exists())
             self.assertFalse((output / ".env").exists())
@@ -138,6 +147,23 @@ class PublicationTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 export.prepare(root, output)
             self.assertEqual((output / "sample.txt").read_text(), "new working content")
+
+
+    def test_push_scan_includes_object_outside_public_refs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            export.public_git(root, "init", "--template=", "--initial-branch=main")
+            export.public_git(root, "commit", "--allow-empty", "-m", "Main fixture")
+            export.public_git(root, "checkout", "--detach")
+            (root / "sample.txt").write_text("person" + "@" + "mail.example", encoding="utf-8")
+            export.public_git(root, "add", "sample.txt")
+            export.public_git(root, "commit", "--quiet", "-m", "Private fixture")
+            oid = scan.git(root, "rev-parse", "HEAD").strip()
+            export.public_git(root, "checkout", "main")
+            self.assertEqual(scan.check_history(root, ())[0], [])
+            update = b" ".join((oid, oid, b"refs/heads/outgoing", b"0" * len(oid)))
+            failures, _ = scan.check_history(root, (), pushed=scan.push_sources(update))
+            self.assertTrue(any(rule == "non-placeholder-email" for _, _, rule in failures))
 
 
 if __name__ == "__main__":

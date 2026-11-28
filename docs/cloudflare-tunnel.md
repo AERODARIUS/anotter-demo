@@ -4,6 +4,8 @@ Install `cloudflared` from [Cloudflare's official installation instructions](htt
 
 ## Start and stop
 
+Complete the [November upgrade and live checks](maintenance/2026-11-28.md) before exposure. The host helper requires Docker Engine 28+, installed WordPress 7.1.5+, active WooCommerce and schema 11.3.1+, and Apache PHP 8.3.37+. Start a stopped demo with a blank `PUBLIC_SITE_URL` before enabling the tunnel.
+
 ```powershell
 python scripts/dev.py tunnel
 ```
@@ -32,6 +34,8 @@ The placeholder must be replaced with a lower-case actual hostname. The validato
 ## Proxy boundary and local access
 
 Compose publishes Apache exclusively on `127.0.0.1`; MySQL has no host port. Cloudflared preserves the incoming public Host on its connection to Apache. Project-owned `docker/public-origin.php` accepts only the exact configured public Host, sets `HTTPS=on`, port 443 and per-request WordPress home/site URL overrides. **X-Forwarded-Proto and X-Forwarded-Host are ignored**, so an arbitrary header cannot select an origin. Unexpected web Hosts receive 421. Loopback local access continues to use the database's local URLs.
+
+The project also disables the official image's inherited `X-Forwarded-For` processing. Contact throttling and Apache logs use the connection peer. Visitors behind the same tunnel may share the form's rate limit.
 
 This is a host allowlist behind a loopback boundary, not a general multi-proxy trust system. Local software can send that Host itself and is already within the boundary. Do not expose Apache on all interfaces or copy this configuration to production without redesigning the proxy boundary. Health checks and ordinary WP-CLI remain local; `payments`/`test-m04` use the explicit public URL. No WordPress/WooCommerce core files are changed.
 

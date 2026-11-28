@@ -54,9 +54,10 @@ PRIVATE_SUFFIXES = {
 }
 
 
-def git(root: Path, *args: str, input_data: bytes | None = None) -> bytes:
+def git(root: Path, *args: str, input_data: bytes | None = None,
+        git_env: dict[str, str] | None = None) -> bytes:
     result = subprocess.run(
-        ["git", "-c", "core.fsmonitor=false", *args], cwd=root,
+        ["git", "--no-replace-objects", "-c", "core.fsmonitor=false", *args], cwd=root, env=git_env,
         input=input_data, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
     )
     if result.returncode:
@@ -65,13 +66,14 @@ def git(root: Path, *args: str, input_data: bytes | None = None) -> bytes:
     return result.stdout
 
 
-def versionable_paths(root: Path) -> list[str]:
-    return sorted(set(filter(None, git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z").decode("utf-8").split("\0"))))
+def versionable_paths(root: Path, git_env: dict[str, str] | None = None) -> list[str]:
+    paths = git(root, "ls-files", "--cached", "--others", "--exclude-standard", "-z", git_env=git_env)
+    return sorted(set(filter(None, paths.decode("utf-8").split("\0"))))
 
 
-def read_objects(root: Path, objects: list[bytes]):
+def read_objects(root: Path, objects: list[bytes], git_env: dict[str, str] | None = None):
     """One Git process, with size-delimited binary output (including images)."""
-    batch = git(root, "cat-file", "--batch", input_data=b"\n".join(objects) + b"\n") if objects else b""
+    batch = git(root, "cat-file", "--batch", input_data=b"\n".join(objects) + b"\n", git_env=git_env) if objects else b""
     offset = 0
     for expected in objects:
         end = batch.index(b"\n", offset)
@@ -154,12 +156,27 @@ def environment_values(paths: list[Path]) -> tuple[bytes, ...]:
     return tuple(sorted(values))
 
 
-def check_source(root: Path, known: tuple[bytes, ...], staged: bool = False) -> tuple[list[tuple[str, int, str]], int]:
+def regular_source_path(root: Path, name: str) -> Path | None:
+    """Return a checked working file, or None for a removed entry."""
+    path = root / name
+    if path.resolve() != path:
+        raise ValueError("Source path resolves through a link or junction.")
+    try:
+        mode = path.lstat().st_mode
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(mode):
+        raise ValueError("Unsupported source file type.")
+    return path
+
+
+def check_source(root: Path, known: tuple[bytes, ...], staged: bool = False, *,
+                 git_env: dict[str, str] | None = None) -> tuple[list[tuple[str, int, str]], int]:
     failures = []
     count = 0
     if staged:
         entries = []
-        for row in git(root, "ls-files", "--stage", "-z").split(b"\0"):
+        for row in git(root, "ls-files", "--stage", "-z", git_env=git_env).split(b"\0"):
             if row:
                 header, name = row.split(b"\t", 1)
                 mode, oid, stage = header.split()
@@ -167,10 +184,12 @@ def check_source(root: Path, known: tuple[bytes, ...], staged: bool = False) -> 
                     raise RuntimeError("Resolve index conflicts before scanning.")
                 entries.append((name.decode("utf-8"), mode, oid))
     else:
-        entries = [(name, None, None) for name in versionable_paths(root)]
+        root = root.resolve()
+        entries = [(name, None, None) for name in versionable_paths(root, git_env)]
     blobs = {}
     if staged:
-        blobs = {oid: data for oid, kind, data in read_objects(root, [entry[2] for entry in entries if entry[1] in (b"100644", b"100755")]) if kind == b"blob"}
+        objects = list(dict.fromkeys(oid for _, mode, oid in entries if mode in (b"100644", b"100755")))
+        blobs = {oid: data for oid, kind, data in read_objects(root, objects, git_env) if kind == b"blob"}
     for name, mode, oid in entries:
         path_hits = findings(name.encode("utf-8"), known)
         label = "[private-filename]" if path_hits else name
@@ -186,11 +205,12 @@ def check_source(root: Path, known: tuple[bytes, ...], staged: bool = False) -> 
                 raise RuntimeError("Missing staged blob.")
             data = blobs[oid]
         else:
-            path = root / name
-            if not path.exists() and not path.is_symlink():
-                continue
-            if not stat.S_ISREG(path.lstat().st_mode) or path.is_symlink():
+            try:
+                path = regular_source_path(root, name)
+            except ValueError:
                 failures.append((label, 0, "unsupported-file-type"))
+                continue
+            if path is None:
                 continue
             data = path.read_bytes()
         count += 1
@@ -198,22 +218,27 @@ def check_source(root: Path, known: tuple[bytes, ...], staged: bool = False) -> 
     return failures, count
 
 
-def check_history(root: Path, known: tuple[bytes, ...], all_refs: bool = False) -> tuple[list[tuple[str, int, str]], int]:
+def check_history(root: Path, known: tuple[bytes, ...], all_refs: bool = False, *,
+                  pushed: tuple[tuple[bytes, bytes, bytes], ...] = (),
+                  git_env: dict[str, str] | None = None) -> tuple[list[tuple[str, int, str]], int]:
     failures = []
     ref_args = () if all_refs else ("refs/heads", "refs/tags")
-    refs = git(root, "for-each-ref", "--format=%(refname)", *ref_args).splitlines()
+    refs = git(root, "for-each-ref", "--format=%(refname)", *ref_args, git_env=git_env).splitlines()
     revisions = ["--all"] if all_refs else ["HEAD", *(ref.decode("utf-8") for ref in refs)]
-    for ref in refs:
+    revisions.extend(dict.fromkeys(oid.decode("ascii") for oid, _, _ in pushed))
+    publication_refs = {ref for _, local, remote in pushed for ref in (local, remote)}
+    for ref in set(refs) | publication_refs:
         for _, rule in findings(ref, known):
             # Local editor checkpoints use long numeric capture IDs. Their
             # contents and all other ref-name rules still receive a full scan.
-            if rule == "account-number" and ref.startswith(b"refs/codex/turn-diffs/"):
+            if rule == "account-number" and ref not in publication_refs and ref.startswith(b"refs/codex/turn-diffs/"):
                 continue
             failures.append(("[private-refname]", 0, rule))
-    for commit in git(root, "rev-list", *revisions, "--").splitlines():
+    for commit in git(root, "rev-list", *revisions, "--", git_env=git_env).splitlines():
         ref = commit.decode("ascii")
-        failures.extend(("commit:" + ref[:12], line, rule) for line, rule in findings(history_metadata(git(root, "cat-file", "commit", ref)), known))
-        for row in git(root, "ls-tree", "-rz", ref).split(b"\0"):
+        metadata = history_metadata(git(root, "cat-file", "commit", ref, git_env=git_env))
+        failures.extend(("commit:" + ref[:12], line, rule) for line, rule in findings(metadata, known))
+        for row in git(root, "ls-tree", "-rz", ref, git_env=git_env).split(b"\0"):
             if row:
                 header, name = row.split(b"\t", 1)
                 if findings(name, known):
@@ -221,8 +246,8 @@ def check_history(root: Path, known: tuple[bytes, ...], all_refs: bool = False) 
                 if private_path(name.decode("utf-8")) or header.split()[0] not in (b"100644", b"100755"):
                     failures.append(("tree:" + ref[:12], 0, "private-path-or-file-type"))
     count = 0
-    objects = [row.split(b" ", 1)[0] for row in git(root, "rev-list", "--objects", *revisions, "--").splitlines()]
-    for oid_bytes, kind, data in read_objects(root, objects):
+    objects = [row.split(b" ", 1)[0] for row in git(root, "rev-list", "--objects", *revisions, "--", git_env=git_env).splitlines()]
+    for oid_bytes, kind, data in read_objects(root, objects, git_env):
         if kind not in (b"blob", b"tag"):
             continue
         count += 1
@@ -231,6 +256,18 @@ def check_history(root: Path, known: tuple[bytes, ...], all_refs: bool = False) 
             data = history_metadata(data)
         failures.extend(("object:" + oid[:12], line, rule) for line, rule in findings(data, known))
     return failures, count
+
+
+def push_sources(updates: bytes) -> tuple[tuple[bytes, bytes, bytes], ...]:
+    sources = []
+    for line in updates.splitlines():
+        fields = line.split()
+        if len(fields) != 4 or not re.fullmatch(rb"(?:[0-9a-f]{40}|[0-9a-f]{64})", fields[1]):
+            raise ValueError("Invalid Git pre-push update.")
+        local, oid, remote, _ = fields
+        if oid.strip(b"0"):
+            sources.append((oid, local, remote))
+    return tuple(sources)
 
 
 def history_metadata(data: bytes) -> bytes:
@@ -245,11 +282,12 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--staged", action="store_true", help="Check the complete index instead of working files.")
     parser.add_argument("--history", action="store_true", help="Also check local branches, tags, HEAD and their reachable history/identities.")
+    parser.add_argument("--pre-push", action="store_true", help="Include exact outgoing Git updates read from the pre-push hook.")
     parser.add_argument("--all-refs", action="store_true", help="With --history, additionally audit private editor/recovery refs; these are not published by a normal main push.")
     parser.add_argument("--env-file", action="append", type=Path, default=[], help="Compare values from an additional private environment; never printed.")
     args = parser.parse_args()
-    if args.all_refs and not args.history:
-        parser.error("--all-refs requires --history")
+    if (args.all_refs or args.pre_push) and not args.history:
+        parser.error("--all-refs and --pre-push require --history")
     try:
         env_paths = [ROOT / ".env", *args.env_file]
         if os.environ.get("ANOTTER_ENV_FILE"):
@@ -259,7 +297,8 @@ def main() -> int:
         known = environment_values(env_paths)
         failures, count = check_source(ROOT, known, args.staged)
         if args.history:
-            historical, objects = check_history(ROOT, known, args.all_refs)
+            pushed = push_sources(sys.stdin.buffer.read()) if args.pre_push else ()
+            historical, objects = check_history(ROOT, known, args.all_refs, pushed=pushed)
             failures.extend(historical)
             print(f"History: {objects} reachable blobs/tags checked.")
         for name, line, rule in sorted(set(failures)):

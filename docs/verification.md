@@ -1,5 +1,7 @@
 # M01–M03 verification record
 
+The 2026-11-28 maintenance pass ran 29 host tests, portable PHP and other source syntax checks, an npm audit, publication scans and quiet Compose validation. Docker’s Linux engine was unavailable for live verification. See the [maintenance verification record](maintenance/2026-11-28.md#verification) for commands, counts and blockers. Results below describe their original runtime versions.
+
 M01/M02 execution date: **2026-10-27**. M03 and regression date: **2026-10-28**. **M01, M02 and M03 are complete.** The checks below ran against real services; no commerce mocks were used.
 
 ## Runtime and resolved prerequisites

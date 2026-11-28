@@ -17,7 +17,7 @@ x-wordpress-environment: &wordpress-environment
 
 services:
   db:
-    image: ${MYSQL_IMAGE:-mysql:8.4.13}
+    image: ${MYSQL_IMAGE:-mysql:8.4.13.1}
     restart: unless-stopped
     environment:
       MYSQL_DATABASE: ${DB_NAME:-anotter}
@@ -35,7 +35,7 @@ services:
     # Intentionally no published database port.
 
   wordpress:
-    image: ${WORDPRESS_IMAGE:-wordpress:7.1.4-php8.3-apache}
+    image: ${WORDPRESS_IMAGE:-wordpress:7.1.5-php8.3-apache}
     restart: unless-stopped
     depends_on:
       db:
@@ -51,6 +51,7 @@ services:
       - ./docker/php.ini:/usr/local/etc/php/conf.d/anotter.ini:ro
       - ./docker/public-origin.php:/opt/anotter/public-origin.php:ro
       - ./docker/payment-security.conf:/etc/apache2/conf-enabled/anotter-payment-security.conf:ro
+      - ./docker/remoteip.conf:/etc/apache2/conf-available/remoteip.conf:ro
     healthcheck:
       test: [CMD, php, -r, "exit(@file_get_contents('http://127.0.0.1/wp-includes/version.php') === false ? 1 : 0);"]
       interval: 5s
@@ -80,7 +81,7 @@ services:
       WP_ADMIN_EMAIL: ${WP_ADMIN_EMAIL:-demo@example.invalid}
       WP_LOCALE: ${WP_LOCALE:-es_UY}
       WP_FALLBACK_LOCALE: ${WP_FALLBACK_LOCALE:-es_ES}
-      WOOCOMMERCE_VERSION: ${WOOCOMMERCE_VERSION:-11.2.1}
+      WOOCOMMERCE_VERSION: ${WOOCOMMERCE_VERSION:-11.3.1}
       MERCADOPAGO_VERSION: ${MERCADOPAGO_VERSION:-8.9.7}
       ANOTTER_DEMO_PROJECT: ${COMPOSE_PROJECT_NAME:?Run init-env}
       DEMO_FLAT_RATE_COST: ${DEMO_FLAT_RATE_COST:-220}

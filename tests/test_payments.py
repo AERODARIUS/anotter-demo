@@ -30,6 +30,25 @@ class PublicOriginTests(unittest.TestCase):
                 self.assertIn("PUBLIC_SITE_URL=\n", env.read_text())
                 self.assertIn("DB_PASSWORD=example-private-value", env.read_text())
 
+    def test_public_origin_edit_replaces_existing_padded_key(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / ".env"
+            env.write_text('\ufeff PUBLIC_SITE_URL = "https://demo.trycloudflare.com"\nSITE_URL=http://localhost:8080\n', encoding="utf-8")
+            with patch.object(dev, "ENV_FILE", env), patch.object(dev, "compose"), patch.object(dev, "wait_ready"):
+                dev.public_url("")
+            self.assertEqual(dev.read_env(env), {"PUBLIC_SITE_URL": "", "SITE_URL": "http://localhost:8080"})
+
+    def test_tunnel_preflight_runs_before_starting_cloudflared(self):
+        with tempfile.TemporaryDirectory() as folder:
+            env = Path(folder) / ".env"
+            dev.init_env(env)
+            with patch.object(dev, "ENV_FILE", env), patch.object(dev, "compose"), patch.object(dev, "require_docker"), patch.object(
+                dev, "require_public_readiness", side_effect=RuntimeError("Installed versions are below the security floor")
+            ) as readiness, patch.object(dev, "tunnel") as tunnel, patch("sys.stderr"), patch("sys.argv", ["dev.py", "tunnel"]):
+                self.assertEqual(dev.main(), 1)
+                readiness.assert_called_once_with()
+                tunnel.assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
